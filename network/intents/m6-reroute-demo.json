@@ -1,0 +1,8 @@
+{
+  "status": "ok",
+  "kind": "set_ospf_cost",
+  "router": "core1",
+  "interface": "eth4",
+  "cost": 100,
+  "reason": "M6 dry-run fixture: prefer the alternate core-to-datacenter path while preserving reachability."
+}

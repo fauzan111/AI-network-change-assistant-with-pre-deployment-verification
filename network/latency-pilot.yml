@@ -1,0 +1,20 @@
+# Demonstration profile only. These values have not been calibrated to Project 4's veth links.
+profile_id: p4-low-load-demo-v1
+status: illustrative_unvalidated
+endpoint: http://127.0.0.1:8000
+model: route_net_fermi
+checkpoint_sha256: 29eacd5a27b6308fd81cb5de65445875854d6a9093c1547423f06373b4e025df
+# Frozen M5 unit mapping; Project 4 requires its own transfer validation before operational use.
+seconds_per_native_unit: 0.1
+packet_size_bits: 1040
+# 200 kbit/s = 20,000 bits/native unit under the frozen scale.
+link_capacity_bps: 200000
+# Approximate 30-packet FIFO buffer from the M5 pilot, not measured on Project 4 links.
+queue_buffer_bits: 31200
+# Expected predeployment demand, not measured ingress traffic; 5 flows total 10% of link capacity.
+flows:
+  - {id: hq-web-http, src: hq-pc, dst: web1, ports: tcp/80, offered_bps: 4000, budget_ms: 30}
+  - {id: hq-web-https, src: hq-pc, dst: web1, ports: tcp/443, offered_bps: 4000, budget_ms: 30}
+  - {id: web-db, src: web1, dst: db1, ports: tcp/5432, offered_bps: 4000, budget_ms: 30}
+  - {id: mgmt-ssh-web1, src: mgmt-pc, dst: web1, ports: tcp/22, offered_bps: 4000, budget_ms: 30}
+  - {id: mgmt-ssh-db1, src: mgmt-pc, dst: db1, ports: tcp/22, offered_bps: 4000, budget_ms: 30}

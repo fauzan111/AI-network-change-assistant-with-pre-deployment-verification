@@ -52,32 +52,62 @@ def cmd_verify(args) -> int:
 
 
 def cmd_request(args) -> int:
-    from .llm import LLM, IntentParser, LLMGenerator
+    from .llm import LLM, IntentParser, LLMGenerator, TemplateGenerator
     from .pipeline import Pipeline, PipelineConfig
 
+    if args.latency_profile and not args.reference_intent:
+        print("--latency-profile requires --reference-intent for the no-paid-API pilot path", file=sys.stderr)
+        return 2
+    if args.latency_profile and not args.dry_run:
+        print("the M6 latency pilot is dry-run only; include --dry-run", file=sys.stderr)
+        return 2
+
     topo, state, inv = _env()
-    llm = LLM()
-    parser = IntentParser(llm, topo)
-    gen = LLMGenerator(llm, topo, (NET / "invariants.yml").read_text())
+    if args.reference_intent:
+        from .intent import Intent
+
+        try:
+            intent = Intent.model_validate_json(args.reference_intent.read_text())
+        except Exception as error:  # noqa: BLE001 - malformed operator input is a CLI error
+            print(f"invalid structured intent: {error}", file=sys.stderr)
+            return 2
+        parser, gen = None, TemplateGenerator(topo)
+    else:
+        intent = None
+        llm = LLM()
+        parser = IntentParser(llm, topo)
+        gen = LLMGenerator(llm, topo, (NET / "invariants.yml").read_text())
     lab = None if args.dry_run else Lab(topo, ROOT / "build" / "lab")
     if lab is not None and not lab.running():
         print("lab is not running: `netchange lab up` first, or use --dry-run", file=sys.stderr)
         return 2
-    cfg = PipelineConfig(apply=not args.dry_run, approval="auto" if args.yes else "interactive")
+    cfg = PipelineConfig(apply=not args.dry_run, approval="auto" if args.yes or args.dry_run else "interactive",
+                         latency_required=bool(args.latency_profile))
+    latency_checker = None
+    if args.latency_profile:
+        from .latency import TwinLatencyChecker
+
+        try:
+            latency_checker = TwinLatencyChecker.from_yaml(topo, args.latency_profile)
+        except Exception as error:  # noqa: BLE001 - invalid profile fails before a candidate is generated
+            print(f"invalid latency profile: {error}", file=sys.stderr)
+            return 2
 
     def approve(rec, cand) -> bool:
         print(f"\nProposed change (risk: {rec.risk}):\n{rec.final_diff}")
         return input("Apply to the lab? [y/N] ").strip().lower() == "y"
 
     pipe = Pipeline(topo, inv, Verifier(topo, inv), lab, cfg, parser=parser, generator=gen,
-                    audit_dir=ROOT / "runs")
-    rec = pipe.run(args.text, state, approve=approve)
+                    audit_dir=ROOT / "runs", latency_checker=latency_checker)
+    rec = pipe.run(args.text, state, intent=intent, approve=approve)
     print(f"\nintent : {rec.intent and rec.intent.get('reason')}")
     for a in rec.attempts:
         status = "accepted" if a.accepted else f"rejected ({len(a.failures)} failing checks)"
         print(f"attempt {a.n}: {status}  {a.explanation}")
         for f in a.failures[:5]:
             print(f"   - {f['id']}: {f['counterexample'] or f['detail']}")
+        if a.latency_evidence:
+            print(f"   latency: {a.latency_evidence}")
     print(f"outcome: {rec.outcome}  {rec.reason}")
     print(f"timings: {rec.timings}   llm: {rec.llm}")
     if rec.outcome == "applied" and args.save:
@@ -99,6 +129,9 @@ def main() -> None:
     p.add_argument("--yes", action="store_true", help="skip the approval prompt")
     p.add_argument("--save", action="store_true", help="write the applied change back to network/")
     p.add_argument("--dry-run", action="store_true", help="verify only, do not touch the lab")
+    p.add_argument("--latency-profile", type=Path, help="require the local twin's candidate latency gate")
+    p.add_argument("--reference-intent", type=Path,
+                   help="read a structured Intent JSON and use the local template compiler (no paid API)")
     p.set_defaults(fn=cmd_request)
     args = ap.parse_args()
     sys.exit(args.fn(args))

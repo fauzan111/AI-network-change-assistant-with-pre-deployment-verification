@@ -1,0 +1,16 @@
+# Companion scenario to exercise a latency-budget breach; still illustrative, not an SLA.
+profile_id: p4-low-load-demo-20ms-v1
+status: illustrative_unvalidated
+endpoint: http://127.0.0.1:8000
+model: route_net_fermi
+checkpoint_sha256: 29eacd5a27b6308fd81cb5de65445875854d6a9093c1547423f06373b4e025df
+seconds_per_native_unit: 0.1
+packet_size_bits: 1040
+link_capacity_bps: 200000
+queue_buffer_bits: 31200
+flows:
+  - {id: hq-web-http, src: hq-pc, dst: web1, ports: tcp/80, offered_bps: 4000, budget_ms: 20}
+  - {id: hq-web-https, src: hq-pc, dst: web1, ports: tcp/443, offered_bps: 4000, budget_ms: 20}
+  - {id: web-db, src: web1, dst: db1, ports: tcp/5432, offered_bps: 4000, budget_ms: 20}
+  - {id: mgmt-ssh-web1, src: mgmt-pc, dst: web1, ports: tcp/22, offered_bps: 4000, budget_ms: 20}
+  - {id: mgmt-ssh-db1, src: mgmt-pc, dst: db1, ports: tcp/22, offered_bps: 4000, budget_ms: 20}

@@ -165,6 +165,29 @@ class Verifier:
                 return False, "reply: " + (_trace_str(bad) if bad else "no reverse trace")
         return True, ""
 
+    def flow_routes(self, snap: str, src: str, dst: str, ports: str) -> list[tuple[str, ...]]:
+        """Return distinct accepted router paths for a host flow; callers must reject ECMP."""
+        ans = self._q(snap, self.bf.q.bidirectionalTraceroute(
+            startLocation=src,
+            headers=HeaderConstraints(dstIps=self.topo.hosts[dst].ip, **parse_ports(ports))))
+        routes = set()
+        for row in ans.itertuples():
+            forward = tuple(row.Forward_Traces or ())
+            reverse = tuple(row.Reverse_Traces or ())
+            if not forward or not reverse:
+                raise ValueError(f"{src}->{dst} has incomplete bidirectional forwarding traces")
+            if any(trace.disposition != "ACCEPTED" for trace in (*forward, *reverse)):
+                raise ValueError(f"{src}->{dst} has a non-accepted forward or reverse trace")
+            for trace in forward:
+                routers = tuple(hop.node for hop in trace.hops if hop.node in self.topo.routers)
+                if len(set(routers)) != len(routers):
+                    raise ValueError(f"{src}->{dst} has a repeated-router forwarding trace")
+                route = (src, *routers, dst)
+                if len(route) < 3:
+                    continue
+                routes.add(route)
+        return sorted(routes)
+
     def check_require(self, snap: str, rule: dict) -> CheckResult:
         ok, why = self.flow_ok(snap, rule["from"], rule["to"], rule["ports"])
         return CheckResult(rule["id"], "require", ok,

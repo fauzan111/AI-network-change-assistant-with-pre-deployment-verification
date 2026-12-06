@@ -18,6 +18,7 @@ from .configs import FRR, IPT, NetworkState
 from .intent import Intent, postconditions, validate_intent
 from .iptables_lint import lint
 from .lab import Lab, Probe
+from .latency import TwinLatencyChecker
 from .llm import feedback_text
 from .probes import invariant_probes
 from .topology import Topology
@@ -34,9 +35,11 @@ class PipelineConfig:
     post_checks: bool = True  # live probes after applying
     rollback: bool = True  # restore the previous config if live checks fail
     approval: str = "auto"  # auto | interactive | block-high-risk
+    latency_required: bool = False  # fail closed when a required latency checker is unavailable
 
     def label(self) -> str:
-        on = [n for n in ("lint", "batfish", "intent_checks", "post_checks", "rollback") if getattr(self, n)]
+        on = [n for n in ("lint", "batfish", "intent_checks", "latency_required", "post_checks", "rollback")
+              if getattr(self, n)]
         return "+".join(on) + f"/repair{self.repair_attempts}"
 
 
@@ -52,6 +55,7 @@ class Attempt:
     n_checks: int = 0  # verifier checks evaluated on this candidate
     error: str = ""
     seconds: float = 0.0
+    latency_evidence: dict | None = None
 
 
 @dataclass
@@ -114,7 +118,8 @@ def _fail_dict(c: CheckResult) -> dict:
 
 class Pipeline:
     def __init__(self, topo: Topology, invariants: dict, verifier: Verifier, lab: Lab | None,
-                 config: PipelineConfig, parser=None, generator=None, audit_dir: str | Path = "runs"):
+                 config: PipelineConfig, parser=None, generator=None, audit_dir: str | Path = "runs",
+                 latency_checker: TwinLatencyChecker | None = None):
         self.topo = topo
         self.inv = invariants
         self.v = verifier
@@ -123,6 +128,7 @@ class Pipeline:
         self.parser = parser
         self.generator = generator
         self.audit = Path(audit_dir)
+        self.latency_checker = latency_checker
 
     # ---- verification of one candidate --------------------------------------------------------
     def check(self, base_snap: str, state: NetworkState, cand: NetworkState, intent: Intent) -> Attempt:
@@ -140,6 +146,17 @@ class Pipeline:
         checks = list(verdict.checks)
         if verdict.passed or all(c.kind != "parse" for c in verdict.failures):
             checks += self.v.check_intent(base_snap, verdict.snapshot, intent)
+        if self.cfg.latency_required or self.latency_checker is not None:
+            if self.latency_checker is None:
+                latency = {"status": "inconclusive", "reason": "required latency checker is not configured"}
+            elif any(not check.passed for check in checks):
+                latency = {"status": "inconclusive", "reason": "candidate failed reachability or intent checks"}
+            else:
+                latency = self.latency_checker.check(self.v, verdict.snapshot)
+            att.latency_evidence = latency
+            passed = latency.get("status") == "passed"
+            detail = latency.get("reason", "all configured latency budgets passed")
+            checks.append(CheckResult("candidate-latency", "latency", passed, detail))
         failed = [c for c in checks if not c.passed]
         att.n_checks = len(checks)
         att.oracle_failures = [_fail_dict(c) for c in failed]
@@ -151,6 +168,8 @@ class Pipeline:
             enforce |= {"parse", "routing", "deny", "only", "require"}
         if self.cfg.intent_checks:
             enforce |= {"intent", "scope"}
+        if self.cfg.latency_required or self.latency_checker is not None:
+            enforce.add("latency")
         att.failures = [_fail_dict(c) for c in failed if c.kind in enforce]
         if self.cfg.lint and att.lint_issues:
             att.failures.insert(0, {"id": "dialect", "kind": "lint", "detail": "; ".join(att.lint_issues[:3]),
